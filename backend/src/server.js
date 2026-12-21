@@ -2,9 +2,7 @@
 const dns = require("node:dns");
 dns.setServers(["1.1.1.1"]);
 
-// Load environment variables first
-const dotenv = require("dotenv");
-dotenv.config();
+require("dotenv").config();
 
 const express = require("express");
 const http = require("http");
@@ -14,28 +12,36 @@ const mongoose = require("mongoose");
 const cookieParser = require("cookie-parser");
 const { Server } = require("socket.io");
 
-// Config
 const connectDB = require("./config/db");
 const redis = require("./config/redis");
-
-// Routes
 const authRoutes = require("./routes/authRoutes");
-
-// Socket handler
 const setupSocket = require("./socket/socketHandler");
 
 const app = express();
 const server = http.createServer(app);
 
+// Allowed Frontend URLs
+const allowedOrigins = (process.env.CLIENT_URL || "")
+  .split(",")
+  .map((url) => url.trim().replace(/\/$/, ""))
+  .filter(Boolean);
+
+// Express CORS
+const corsOptions = {
+  origin: (origin, callback) => {
+    if (!origin || allowedOrigins.includes(origin)) {
+      return callback(null, true);
+    }
+
+    return callback(new Error("Not allowed by CORS"));
+  },
+  credentials: true,
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+};
+
 // Middleware
 app.use(helmet());
-
-app.use(cors({
-  origin: process.env.CLIENT_URL,
-  credentials: true,
-  methods: ["GET", "POST", "PUT", "PATCH", "DELETE"]
-}));
-
+app.use(cors(corsOptions));
 app.use(express.json({ limit: "10kb" }));
 app.use(cookieParser());
 
@@ -45,16 +51,17 @@ app.use("/api/auth", authRoutes);
 // Socket.IO
 const io = new Server(server, {
   cors: {
-    origin: process.env.CLIENT_URL,
+    origin: allowedOrigins,
     methods: ["GET", "POST"],
     credentials: true
-  }
+  },
+  transports: ["websocket", "polling"]
 });
 
 // Initialize Socket.IO
 setupSocket(io);
 
-// Home route
+// Home Route
 app.get("/", (req, res) => {
   res.json({
     success: true,
@@ -62,7 +69,7 @@ app.get("/", (req, res) => {
   });
 });
 
-// Health check
+// Health Check
 app.get("/api/health", async (req, res) => {
   try {
     await redis.ping();
@@ -76,7 +83,6 @@ app.get("/api/health", async (req, res) => {
       redis: "connected",
       socket: "enabled"
     });
-
   } catch (error) {
     res.status(503).json({
       success: false,
@@ -95,32 +101,25 @@ const PORT = process.env.PORT || 5000;
 
 async function startServer() {
   try {
-    // MongoDB connection
     await connectDB();
-
     console.log("MongoDB connected successfully");
 
-    // Redis connection check
     await redis.ping();
-
     console.log("Upstash Redis connected successfully");
 
-    // Start HTTP + Socket server
-    server.listen(PORT, () => {
+    server.listen(PORT, "0.0.0.0", () => {
       console.log(`Server running on port ${PORT}`);
       console.log("Socket.IO initialized");
     });
-
   } catch (error) {
     console.error("Server startup failed:", error.message);
 
     await redis.quit().catch(() => {});
-
     process.exit(1);
   }
 }
 
-// Graceful shutdown
+// Graceful Shutdown
 async function shutdown() {
   console.log("Shutting down server...");
 
