@@ -18,7 +18,10 @@ const authRoutes = require("./routes/authRoutes");
 const setupSocket = require("./socket/socketHandler");
 
 const app = express();
+app.set("trust proxy", 1);
 const server = http.createServer(app);
+
+
 
 // Allowed Frontend URLs
 const allowedOrigins = (process.env.CLIENT_URL || "")
