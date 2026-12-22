@@ -30,6 +30,7 @@ a {
   text-decoration: none;
 }
 
+
 button {
   cursor: pointer;
 }
@@ -48,6 +49,7 @@ button:disabled {
   border-bottom: 1px solid #1e293b;
   background: #0b1120;
 }
+
 
 .brand {
   display: flex;
@@ -170,6 +172,9 @@ button:disabled {
   display: flex;
   justify-content: center;
 }
+
+
+
 
 .chat-card {
   width: 100%;
@@ -380,7 +385,7 @@ button:disabled {
     padding: 60px 7%;
   }
 }
-
+ 
 
 
 
