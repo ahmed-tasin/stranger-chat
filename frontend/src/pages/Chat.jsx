@@ -403,8 +403,7 @@ const Chat = () => {
         </button>
 
         <div className="chat-avatars" aria-hidden="true">
-          <span />
-          <span />
+          <img className="chat-avatar" src="/favicon.svg" alt="" />
         </div>
 
         <div className="chat-title" aria-live="polite">
