@@ -104,9 +104,40 @@
   letter-spacing: -0.02em;
 }
 .lg-page .lg-sub {
-  margin: 16px 0 28px;
+  margin: 16px 0 20px;
   color: var(--muted);
   font-size: 1.1rem;
+}
+
+.lg-online {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  margin: 0 0 20px;
+}
+.lg-online-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+}
+.lg-online-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #3fd6a2;
+  box-shadow: 0 0 10px rgba(63, 214, 162, 0.8);
+  flex-shrink: 0;
+}
+.lg-online-label {
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1.3;
 }
 
 .lg-actions {

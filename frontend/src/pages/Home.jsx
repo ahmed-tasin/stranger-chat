@@ -1,20 +1,8 @@
-import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
-import { io } from "socket.io-client";
 import "./Home.css";
 
-const SERVER_URL = import.meta.env.VITE_SERVER_URL || "http://localhost:5000";
-
 export default function Home() {
-  const [online, setOnline] = useState(null);
-
-  useEffect(() => {
-    const socket = io(SERVER_URL);
-    socket.on("online-count", setOnline);
-    return () => socket.disconnect();
-  }, []);
-
   return (
     <div className="lg-page">
       <header className="lg-top">
@@ -31,11 +19,13 @@ export default function Home() {
             <h1>Meet someone new at AMC.</h1>
             <p className="lg-sub">No profile. Just pure campus vibes.</p>
 
-            {online !== null && (
-  <p className="lg-online">
-    <span /> <b>{online.toLocaleString("en-US")}</b> strangers online now
-  </p>
-)}
+            <div className="lg-online">
+              <span className="lg-online-count">
+                <i className="lg-online-dot" aria-hidden="true" />
+                19,018
+              </span>
+              <span className="lg-online-label">strangers online now</span>
+            </div>
 
             <div className="lg-actions">
               <Link to="/chat" className="lg-btn lg-start">
