@@ -2,14 +2,9 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   Send,
-  SkipForward,
-  LogOut,
-  MessageCircle,
-  Wifi,
-  WifiOff,
-  LoaderCircle,
   UserRound,
   ShieldCheck,
+  EllipsisVertical,
 } from "lucide-react";
 import "./Chat.css";
 import { useNavigate } from "react-router-dom";
@@ -26,15 +21,14 @@ const Chat = () => {
   const [error, setError] = useState("");
   const [isSending, setIsSending] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   const messagesEndRef = useRef(null);
   const activeRef = useRef(false);
   const processingRef = useRef(false);
 
   const scrollToBottom = useCallback(() => {
-    messagesEndRef.current?.scrollIntoView({
-      behavior: "smooth",
-    });
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, []);
 
   useEffect(() => {
@@ -65,7 +59,6 @@ const Chat = () => {
 
       setError("");
       setMessages([]);
-
       setStatus("searching");
 
       processingRef.current = true;
@@ -75,25 +68,25 @@ const Chat = () => {
     };
 
     const onDisconnect = (reason) => {
-  if (!activeRef.current) return;
+      if (!activeRef.current) return;
 
-  console.log("SOCKET DISCONNECTED:", reason);
+      console.log("SOCKET DISCONNECTED:", reason);
 
-  processingRef.current = false;
-  setIsProcessing(false);
-  setIsSending(false);
+      processingRef.current = false;
+      setIsProcessing(false);
+      setIsSending(false);
 
-  setMessages((prev) =>
-    prev.map((item) =>
-      item.type === "you" && item.deliveryStatus === "sending"
-        ? { ...item, deliveryStatus: "failed" }
-        : item
-    )
-  );
+      setMessages((prev) =>
+        prev.map((item) =>
+          item.type === "you" && item.deliveryStatus === "sending"
+            ? { ...item, deliveryStatus: "failed" }
+            : item,
+        ),
+      );
 
-  setStatus("disconnected");
-  setError("Connection lost. Please reconnect.");
-};
+      setStatus("disconnected");
+      setError("Connection lost. Please reconnect.");
+    };
 
     const onConnectError = (err) => {
       console.error("SOCKET ERROR:", err.message);
@@ -101,10 +94,10 @@ const Chat = () => {
       if (!activeRef.current) return;
 
       if (err.message === "Guest session expired") {
-  try {
-    sessionStorage.removeItem("guestId");
-  } catch {}
-}
+        try {
+          sessionStorage.removeItem("guestId");
+        } catch {}
+      }
 
       processingRef.current = false;
       setIsProcessing(false);
@@ -169,7 +162,6 @@ const Chat = () => {
 
       processingRef.current = false;
       setIsProcessing(false);
-
       setIsSending(false);
 
       addSystemMessage(
@@ -193,7 +185,6 @@ const Chat = () => {
       );
 
       setIsSending(false);
-
       setError(data?.message || "Message could not be sent.");
     };
 
@@ -214,12 +205,10 @@ const Chat = () => {
     socket.on("connect", onConnect);
     socket.on("disconnect", onDisconnect);
     socket.on("connect_error", onConnectError);
-
     socket.on("match:waiting", onWaiting);
     socket.on("match:found", onMatched);
     socket.on("match:error", onMatchError);
     socket.on("match:ended", onPartnerLeft);
-
     socket.on("chat:message", onReceiveMessage);
     socket.on("chat:error", onChatError);
     socket.on("chat:delivered", onChatDelivered);
@@ -252,12 +241,10 @@ const Chat = () => {
       socket.off("connect", onConnect);
       socket.off("disconnect", onDisconnect);
       socket.off("connect_error", onConnectError);
-
       socket.off("match:waiting", onWaiting);
       socket.off("match:found", onMatched);
       socket.off("match:error", onMatchError);
       socket.off("match:ended", onPartnerLeft);
-
       socket.off("chat:message", onReceiveMessage);
       socket.off("chat:error", onChatError);
       socket.off("chat:delivered", onChatDelivered);
@@ -323,33 +310,30 @@ const Chat = () => {
 
     const clientMessageId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
-    const ownMessage = {
-      id: clientMessageId,
-      type: "you",
-      message: text,
-      timestamp: new Date().toISOString(),
-      deliveryStatus: "sending",
-    };
-
-    setMessages((prev) => [...prev, ownMessage]);
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: clientMessageId,
+        type: "you",
+        message: text,
+        timestamp: new Date().toISOString(),
+        deliveryStatus: "sending",
+      },
+    ]);
 
     setIsSending(true);
 
-    socket.emit("chat:send", {
-      message: text,
-      clientMessageId,
-    });
+    socket.emit("chat:send", { message: text, clientMessageId });
 
     setMessage("");
     setError("");
   };
 
-  const formatTime = (timestamp) => {
-    return new Date(timestamp).toLocaleTimeString([], {
+  const formatTime = (timestamp) =>
+    new Date(timestamp).toLocaleTimeString([], {
       hour: "2-digit",
       minute: "2-digit",
     });
-  };
 
   const getStatusText = () => {
     switch (status) {
@@ -358,7 +342,7 @@ const Chat = () => {
       case "searching":
         return "Finding a stranger...";
       case "matched":
-        return "Connected with a stranger";
+        return "Chatting with a stranger";
       case "partner-left":
         return "Stranger disconnected";
       case "disconnected":
@@ -371,228 +355,172 @@ const Chat = () => {
   };
 
   const isConnected = status === "matched";
+  const isBusy = status === "connecting" || status === "searching";
+
+  const handlePrimary = async () => {
+    if (isConnected) return nextStranger();
+
+    try {
+      setError("");
+      if (socket.connected) return findStranger();
+
+      setStatus("connecting");
+      await connectAsGuest();
+    } catch (err) {
+      console.error("Reconnect error:", err);
+      setStatus("error");
+      setError(
+        err.response?.data?.message || err.message || "Could not reconnect.",
+      );
+    }
+  };
+
+  const isDown = status === "disconnected" || status === "error";
+
+  const reconnectButton = (
+    <button type="button" className="chat-reconnect-btn" onClick={handlePrimary}>
+      Reconnect
+    </button>
+  );
+
+  const subtitle = isConnected
+    ? "Your conversation is anonymous"
+    : status === "partner-left"
+      ? "Tap Next to find someone new"
+      : "Waiting for a connection";
+
+  const deliveryText = {
+    sending: " · Sending...",
+    sent: " · Sent",
+    failed: " · Not sent",
+  };
 
   return (
     <div className="chat-page">
-      <header className="chat-header">
-        <div className="chat-header-left">
-          <button
-            className="chat-back-btn"
-            onClick={leaveChat}
-            aria-label="Go back"
-          >
-            <ArrowLeft size={20} />
-          </button>
+      <header className="chat-header glass">
+        <button className="chat-icon-btn" onClick={leaveChat} aria-label="Go back">
+          <ArrowLeft size={20} />
+        </button>
 
-          <div className="chat-brand">
-            <div className="chat-brand-icon">
-              <MessageCircle size={22} />
-            </div>
-
-            <div>
-              <h2>StrangerChat</h2>
-              <span>Anonymous conversations</span>
-            </div>
-          </div>
+        <div className="chat-avatars" aria-hidden="true">
+          <span />
+          <span />
         </div>
 
-        <button className="chat-leave-btn" onClick={leaveChat}>
-          <LogOut size={17} />
-          <span>Leave</span>
-        </button>
+        <div className="chat-title" aria-live="polite">
+          <h1>{getStatusText()}</h1>
+          <p>{subtitle}</p>
+        </div>
+
+        <div
+          className="chat-menu"
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget)) setMenuOpen(false);
+          }}
+          onKeyDown={(e) => e.key === "Escape" && setMenuOpen(false)}
+        >
+          <button
+            type="button"
+            className="chat-icon-btn"
+            onClick={(e) => {
+              e.currentTarget.focus(); // iOS Safari does not focus on tap
+              setMenuOpen((open) => !open);
+            }}
+            aria-label="More options"
+            aria-expanded={menuOpen}
+          >
+            <EllipsisVertical size={22} />
+          </button>
+
+          {menuOpen && (
+            <button type="button" className="chat-leave-btn" onClick={leaveChat}>
+              Leave chat
+            </button>
+          )}
+        </div>
       </header>
 
-      <main className="chat-main">
-        <section className="chat-container">
-          <div className="chat-status-bar">
-            <div className="chat-status-left">
-              <div className={`status-indicator ${status}`}>
-                {status === "matched" ? (
-                  <Wifi size={17} />
-                ) : status === "disconnected" || status === "error" ? (
-                  <WifiOff size={17} />
-                ) : (
-                  <LoaderCircle size={17} className="spin" />
-                )}
-              </div>
+      {error && (
+        <div className="chat-error glass" role="alert">
+          {error}
+        </div>
+      )}
 
-              <div>
-                <strong>{getStatusText()}</strong>
-                <span>
-                  {status === "matched"
-                    ? "Your conversation is private"
-                    : "Waiting for a connection"}
-                </span>
-              </div>
+      <main className="chat-messages">
+        {messages.length === 0 && (
+          <div className="chat-empty">
+            <div className={`chat-empty-icon glass ${isBusy ? "pulse" : ""}`}>
+              <UserRound size={46} />
             </div>
-
-            {status === "matched" && (
-              <div className="anonymous-badge">
-                <ShieldCheck size={15} />
-                Anonymous
-              </div>
-            )}
+            <p>
+              {isConnected
+                ? "Say hello and start chatting."
+                : status === "partner-left"
+                  ? "Your stranger has left."
+                  : isBusy
+                    ? "Looking for someone..."
+                    : "You are not connected."}
+            </p>
+            {isDown && reconnectButton}
           </div>
+        )}
 
-          {error && <div className="chat-error">{error}</div>}
+        {messages.map((item) =>
+          item.type === "system" ? (
+            <div key={item.id} className="message-system">
+              {item.message}
+            </div>
+          ) : (
+            <div key={item.id} className={`message-bubble ${item.type}`}>
+              <p>{item.message}</p>
+              <span>
+                {formatTime(item.timestamp)}
+                {item.type === "you" && deliveryText[item.deliveryStatus]}
+              </span>
+            </div>
+          ),
+        )}
 
-          <div className="chat-messages">
-            {messages.length === 0 && (
-              <div className="chat-empty">
-                <div className="chat-empty-icon">
-                  <UserRound size={34} />
-                </div>
+        {isDown && messages.length > 0 && reconnectButton}
 
-                <h3>
-                  {status === "matched"
-                    ? "Start a conversation"
-                    : status === "partner-left"
-                      ? "Your stranger has left"
-                      : "Looking for someone..."}
-                </h3>
-
-                <p>
-                  {status === "matched"
-                    ? "Say hello and start chatting anonymously."
-                    : status === "partner-left"
-                      ? "You can find another stranger and continue chatting."
-                      : "Please wait while we connect you with a random stranger."}
-                </p>
-              </div>
-            )}
-
-            {messages.map((item) => (
-              <div
-                key={item.id}
-                className={
-                  item.type === "system"
-                    ? "message-system"
-                    : `message-row ${item.type === "you" ? "message-own" : "message-stranger"}`
-                }
-              >
-                {item.type === "system" ? (
-                  <span>{item.message}</span>
-                ) : (
-                  <div className="message-bubble">
-                    <p>{item.message}</p>
-                    <span>
-                      {formatTime(item.timestamp)}
-
-                      {item.type === "you" &&
-                        item.deliveryStatus === "sending" &&
-                        " · Sending..."}
-
-                      {item.type === "you" &&
-                        item.deliveryStatus === "sent" &&
-                        " · Sent"}
-
-                      {item.type === "you" &&
-                        item.deliveryStatus === "failed" &&
-                        " · Not sent"}
-                    </span>
-                  </div>
-                )}
-              </div>
-            ))}
-
-            <div ref={messagesEndRef} />
-          </div>
-
-          <div className="chat-actions">
-            {status === "matched" ? (
-              <>
-                <form className="chat-input-form" onSubmit={sendMessage}>
-                  <input
-                    type="text"
-                    placeholder="Type your message..."
-                    value={message}
-                    onChange={(e) => setMessage(e.target.value)}
-                    maxLength={2000}
-                    autoComplete="off"
-                    disabled={!isConnected}
-                  />
-
-                  <button
-                    type="submit"
-                    disabled={!message.trim() || !isConnected || isSending}
-                    aria-label="Send message"
-                  >
-                    <Send size={19} />
-                  </button>
-                </form>
-
-                <button
-                  className="chat-next-btn"
-                  onClick={nextStranger}
-                  disabled={isProcessing}
-                >
-                  <SkipForward size={18} />
-                  Next Stranger
-                </button>
-              </>
-            ) : (
-              <button
-                className="chat-find-btn"
-                onClick={async () => {
-                  try {
-                    setError("");
-
-                    // Socket is already connected.
-                    // Send a new matching request directly.
-                    if (socket.connected) {
-                      findStranger();
-                      return;
-                    }
-
-                    // Socket is disconnected. Create a fresh guest session.
-                    setStatus("connecting");
-
-                    await connectAsGuest();
-                  } catch (err) {
-                    console.error("Reconnect error:", err);
-
-                    setStatus("error");
-
-                    setError(
-                      err.response?.data?.message ||
-                        err.message ||
-                        "Could not reconnect.",
-                    );
-                  }
-                }}
-                disabled={status === "connecting" || status === "searching"}
-              >
-                {status === "connecting" ? (
-                  <>
-                    <LoaderCircle size={19} className="spin" />
-                    Connecting...
-                  </>
-                ) : status === "searching" ? (
-                  <>
-                    <LoaderCircle size={19} className="spin" />
-                    Searching...
-                  </>
-                ) : status === "partner-left" ? (
-                  <>
-                    <SkipForward size={19} />
-                    Find Another Stranger
-                  </>
-                ) : (
-                  <>
-                    <Wifi size={19} />
-                    Reconnect
-                  </>
-                )}
-              </button>
-            )}
-          </div>
-
-          <div className="chat-footer-note">
-            <ShieldCheck size={14} />
-            Stay respectful. Never share sensitive personal information.
-          </div>
-        </section>
+        <div ref={messagesEndRef} />
       </main>
+
+      <div className="chat-footer-note">
+        <ShieldCheck size={14} />
+        Stay respectful. Never share sensitive personal information.
+      </div>
+
+      <footer className="chat-dock glass">
+        <button
+          type="button"
+          className="chat-next-btn"
+          onClick={handlePrimary}
+          disabled={isBusy || isDown || isProcessing}
+        >
+          Next
+        </button>
+
+        <form className="chat-input-form" onSubmit={sendMessage}>
+          <input
+            type="text"
+            aria-label="Message"
+            placeholder="Type a message"
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+            maxLength={2000}
+            autoComplete="off"
+            disabled={!isConnected}
+          />
+          <button
+            type="submit"
+            disabled={!message.trim() || !isConnected || isSending}
+            aria-label="Send message"
+          >
+            <Send size={20} />
+          </button>
+        </form>
+      </footer>
     </div>
   );
 };

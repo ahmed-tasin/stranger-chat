@@ -13,7 +13,7 @@ export default function Home() {
     <div className="lg-page">
       <header className="lg-top">
         <Link to="/" className="lg-brand" fontSize={24} >
-          <MessageCircle size={35} /> AMC Stranger
+          <MessageCircle size={35} /> AMC Strangers
         </Link>
         {/* <a href="#about" className="lg-glass lg-icon" aria-label="About">
           <Info size={20} />
