@@ -62,17 +62,23 @@ const io = new Server(server, {
   transports: ["websocket", "polling"]
 });
 
-const sendCount = () => io.emit("online-count", io.engine.clientsCount);
-
-io.on("connection", (socket) => {
-  sendCount();                       // নতুন
-  socket.on("disconnect", sendCount); // নতুন
-
-}),
-
-
 // Initialize Socket.IO
 setupSocket(io);
+
+// Public presence namespace (no auth required) for live online count
+const presence = io.of("/presence");
+const getOnlineCount = () => io.of("/").sockets.size + presence.sockets.size;
+const sendOnlineCount = () => presence.emit("online-count", getOnlineCount());
+
+presence.on("connection", (socket) => {
+  sendOnlineCount();
+  socket.on("disconnect", () => setImmediate(sendOnlineCount));
+});
+
+io.on("connection", (socket) => {
+  sendOnlineCount();
+  socket.on("disconnect", () => setImmediate(sendOnlineCount));
+});
 
 // Home Route
 app.get("/", (req, res) => {
