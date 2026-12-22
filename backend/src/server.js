@@ -53,6 +53,7 @@ app.use("/api/auth", authRoutes);
 
 // Socket.IO
 const io = new Server(server, {
+  
   cors: {
     origin: allowedOrigins,
     methods: ["GET", "POST"],
@@ -60,6 +61,15 @@ const io = new Server(server, {
   },
   transports: ["websocket", "polling"]
 });
+
+const sendCount = () => io.emit("online-count", io.engine.clientsCount);
+
+io.on("connection", (socket) => {
+  sendCount();                       // নতুন
+  socket.on("disconnect", sendCount); // নতুন
+
+}),
+
 
 // Initialize Socket.IO
 setupSocket(io);

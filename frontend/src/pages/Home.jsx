@@ -1,79 +1,64 @@
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import {
-  MessageCircle,
-  ShieldCheck,
-  Users,
-  ArrowRight,
-  Info,
-} from "lucide-react";
+import { ArrowRight } from "lucide-react";
+import { io } from "socket.io-client";
 import "./Home.css";
 
-const features = [
-  [MessageCircle, "Instant text chat", "Get matched with a random stranger."],
-  [Users, "Meet new people", "Hear different people and perspectives."],
-  [ShieldCheck, "No account needed", "Start chatting without signing up."],
-];
+const SERVER_URL = import.meta.env.VITE_SERVER_URL || "http://localhost:5000";
 
 export default function Home() {
+  const [online, setOnline] = useState(null);
+
+  useEffect(() => {
+    const socket = io(SERVER_URL);
+    socket.on("online-count", setOnline);
+    return () => socket.disconnect();
+  }, []);
+
   return (
     <div className="lg-page">
       <header className="lg-top">
-        <Link to="/" className="lg-brand" fontSize={24}>
-          <div className="chat-trfav" aria-hidden="true">
-              <img className="chat-trfav" src="/trfav.svg" alt="" />
-            </div> AMC Strangers
+        <Link to="/" className="lg-brand">
+          <img className="chat-trfav" src="/trfav.svg" alt="" />
+          AMC Strangers
         </Link>
-        {/* <a href="#about" className="lg-glass lg-icon" aria-label="About">
-          <Info size={20} />
-        </a> */}
       </header>
+
       <div className="lg-center">
         <main className="lg-main">
           <section className="lg-glass lg-hero">
-            <div className="chat-icon" aria-hidden="true">
-              <img className="chat-icon" src="/favicon.svg" alt="" />
-            </div>
+            <img className="chat-icon" src="/favicon.svg" alt="" />
             <h1>Meet someone new at AMC.</h1>
             <p className="lg-sub">No profile. Just pure campus vibes.</p>
+
+            {online !== null && (
+  <p className="lg-online">
+    <span /> <b>{online.toLocaleString("en-US")}</b> strangers online now
+  </p>
+)}
 
             <div className="lg-actions">
               <Link to="/chat" className="lg-btn lg-start">
                 Start chatting
               </Link>
-              <Link
-                to="/chat"
-                className="lg-btn lg-arrow"
-                aria-label="Start chatting"
-              >
+              <Link to="/chat" className="lg-btn lg-arrow" aria-label="Start chatting">
                 <ArrowRight />
               </Link>
             </div>
 
             <ul className="lg-checks">
-              <li> 100% anonymous</li>
-              <li> Zero Data Saved</li>
-              <li> AMC Exclusive</li>
+              <li>No profile</li>
+              <li>Temporary chats</li>
+              <li>18+ only</li>
             </ul>
             <p className="lg-legal">
-              No history, no receipts. Everything is deleted after you leave the
-              chat.
+              A chat is deleted after you both leave it. Only a reported chat is
+              kept, for safety review.
             </p>
           </section>
-
-          {/* <section id="about" className="lg-features">
-          <h2>Simple conversations</h2>
-          {features.map(([Icon, title, text]) => (
-            <article className="lg-glass lg-feature" key={title}>
-              <Icon size={24} />
-              <div>
-                <h3>{title}</h3>
-                <p>{text}</p>
-              </div>
-            </article>
-          ))}
-        </section> */}
         </main>
       </div>
+
       <footer className="lg-footer">
         © {new Date().getFullYear()} AMC Strangers. All rights reserved.
       </footer>
