@@ -100,6 +100,12 @@ const Chat = () => {
 
       if (!activeRef.current) return;
 
+      if (err.message === "Guest session expired") {
+  try {
+    sessionStorage.removeItem("guestId");
+  } catch {}
+}
+
       processingRef.current = false;
       setIsProcessing(false);
 
@@ -592,12 +598,23 @@ const Chat = () => {
 };
 
 const connectAsGuest = async () => {
-  const response = await createGuestSession();
+  let guestId = null;
 
-  const guestId = response?.guest?.id;
+  try {
+    guestId = sessionStorage.getItem("guestId");
+  } catch {}
 
   if (!guestId) {
-    throw new Error("Guest ID not received from server.");
+    const response = await createGuestSession();
+    guestId = response?.guest?.id;
+
+    if (!guestId) {
+      throw new Error("Guest ID not received from server.");
+    }
+
+    try {
+      sessionStorage.setItem("guestId", guestId);
+    } catch {}
   }
 
   setSocketAuth({ guestId });

@@ -160,7 +160,7 @@ function setupSocket(io) {
       refreshAlive(socket.id).catch((error) => {
         console.error("Heartbeat error:", error.message);
       });
-    }, 25000);
+    }, 45000);
 
     // Start Matching
     socket.on("match:start", async () => {
@@ -264,7 +264,6 @@ socket.on("chat:send", async (data) => {
 
     const message = {
       id: crypto.randomUUID(),
-      senderId: socket.identity.id,
       message: data.message.trim(),
       createdAt: new Date().toISOString()
     };

@@ -4,7 +4,7 @@ const redis = require("../config/redis");
 
 const QUEUE_KEY = "match:queue";
 
-const ALIVE_TTL = 60;
+const ALIVE_TTL = 120;
 const MATCH_TTL = 60 * 60 * 24;
 
 // Atomic matching with identity protection
