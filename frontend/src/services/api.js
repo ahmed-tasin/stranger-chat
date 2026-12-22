@@ -17,9 +17,8 @@ export const createGuestSession = async () => {
     guestSessionPromise = api
       .post("/api/auth/guest")
       .then((response) => response.data)
-      .catch((error) => {
+      .finally(() => {
         guestSessionPromise = null;
-        throw error;
       });
   }
 

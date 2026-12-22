@@ -1,4 +1,3 @@
-
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
@@ -10,11 +9,10 @@ import {
   WifiOff,
   LoaderCircle,
   UserRound,
-  ShieldCheck
+  ShieldCheck,
 } from "lucide-react";
 import "./Chat.css";
 import { useNavigate } from "react-router-dom";
-
 
 import { createGuestSession } from "../services/api";
 import { socket, setSocketAuth } from "../socket";
@@ -27,6 +25,7 @@ const Chat = () => {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [isSending, setIsSending] = useState(false);
+  const [isProcessing, setIsProcessing] = useState(false);
 
   const messagesEndRef = useRef(null);
   const activeRef = useRef(false);
@@ -34,7 +33,7 @@ const Chat = () => {
 
   const scrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({
-      behavior: "smooth"
+      behavior: "smooth",
     });
   }, []);
 
@@ -42,207 +41,265 @@ const Chat = () => {
     scrollToBottom();
   }, [messages, scrollToBottom]);
 
-useEffect(() => {
-  activeRef.current = true;
+  useEffect(() => {
+    activeRef.current = true;
 
-  const addSystemMessage = (text) => {
-    if (!activeRef.current) return;
+    const addSystemMessage = (text) => {
+      if (!activeRef.current) return;
 
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `${Date.now()}-${Math.random()}`,
-        type: "system",
-        message: text,
-        timestamp: new Date().toISOString()
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `${Date.now()}-${Math.random()}`,
+          type: "system",
+          message: text,
+          timestamp: new Date().toISOString(),
+        },
+      ]);
+    };
+
+    const onConnect = () => {
+      if (!activeRef.current) return;
+
+      console.log("SOCKET CONNECTED:", socket.id);
+
+      setError("");
+      setMessages([]);
+
+      setStatus("searching");
+
+      processingRef.current = true;
+      setIsProcessing(true);
+
+      socket.emit("match:start");
+    };
+
+    const onDisconnect = (reason) => {
+  if (!activeRef.current) return;
+
+  console.log("SOCKET DISCONNECTED:", reason);
+
+  processingRef.current = false;
+  setIsProcessing(false);
+  setIsSending(false);
+
+  setMessages((prev) =>
+    prev.map((item) =>
+      item.type === "you" && item.deliveryStatus === "sending"
+        ? { ...item, deliveryStatus: "failed" }
+        : item
+    )
+  );
+
+  setStatus("disconnected");
+  setError("Connection lost. Please reconnect.");
+};
+
+    const onConnectError = (err) => {
+      console.error("SOCKET ERROR:", err.message);
+
+      if (!activeRef.current) return;
+
+      processingRef.current = false;
+      setIsProcessing(false);
+
+      setStatus("error");
+      setError(err.message || "Unable to connect to chat server.");
+    };
+
+    const onWaiting = () => {
+      if (!activeRef.current) return;
+
+      setStatus("searching");
+      setError("");
+
+      processingRef.current = false;
+      setIsProcessing(false);
+    };
+
+    const onMatched = (data) => {
+      if (!activeRef.current) return;
+
+      console.log("MATCHED:", data);
+
+      setStatus("matched");
+      setError("");
+      processingRef.current = false;
+      setIsProcessing(false);
+
+      addSystemMessage("You are now connected with a stranger.");
+    };
+
+    const onMatchError = (data) => {
+      if (!activeRef.current) return;
+
+      console.error("MATCH ERROR:", data);
+
+      setStatus("error");
+      setError(data?.message || "Matching failed. Please try again.");
+
+      processingRef.current = false;
+      setIsProcessing(false);
+    };
+
+    const onReceiveMessage = (data) => {
+      if (!activeRef.current || !data) return;
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `${Date.now()}-${Math.random()}`,
+          type: "stranger",
+          message: data.message,
+          timestamp: data.createdAt || new Date().toISOString(),
+        },
+      ]);
+    };
+
+    const onPartnerLeft = (data) => {
+      if (!activeRef.current) return;
+
+      setStatus("partner-left");
+
+      processingRef.current = false;
+      setIsProcessing(false);
+
+      setIsSending(false);
+
+      addSystemMessage(
+        data?.reason === "stranger_disconnected"
+          ? "The stranger disconnected."
+          : "The stranger has left the chat.",
+      );
+    };
+
+    const onChatError = (data) => {
+      if (!activeRef.current) return;
+
+      setMessages((prev) =>
+        prev.map((item) => {
+          const shouldUpdate = data?.clientMessageId
+            ? item.id === data.clientMessageId
+            : item.type === "you" && item.deliveryStatus === "sending";
+
+          return shouldUpdate ? { ...item, deliveryStatus: "failed" } : item;
+        }),
+      );
+
+      setIsSending(false);
+
+      setError(data?.message || "Message could not be sent.");
+    };
+
+    const onChatDelivered = (data) => {
+      if (!activeRef.current) return;
+
+      setMessages((prev) =>
+        prev.map((item) =>
+          item.id === data?.clientMessageId
+            ? { ...item, deliveryStatus: "sent" }
+            : item,
+        ),
+      );
+
+      setIsSending(false);
+    };
+
+    socket.on("connect", onConnect);
+    socket.on("disconnect", onDisconnect);
+    socket.on("connect_error", onConnectError);
+
+    socket.on("match:waiting", onWaiting);
+    socket.on("match:found", onMatched);
+    socket.on("match:error", onMatchError);
+    socket.on("match:ended", onPartnerLeft);
+
+    socket.on("chat:message", onReceiveMessage);
+    socket.on("chat:error", onChatError);
+    socket.on("chat:delivered", onChatDelivered);
+
+    const initializeChat = async () => {
+      try {
+        setStatus("connecting");
+        setError("");
+
+        await connectAsGuest();
+      } catch (err) {
+        console.error("Guest session error:", err);
+
+        if (!activeRef.current) return;
+
+        setStatus("error");
+        setError(
+          err.response?.data?.message ||
+            err.message ||
+            "Could not create guest session.",
+        );
       }
-    ]);
-  };
+    };
 
-  const onConnect = () => {
-    if (!activeRef.current) return;
+    initializeChat();
 
-    console.log("SOCKET CONNECTED:", socket.id);
+    return () => {
+      activeRef.current = false;
+
+      socket.off("connect", onConnect);
+      socket.off("disconnect", onDisconnect);
+      socket.off("connect_error", onConnectError);
+
+      socket.off("match:waiting", onWaiting);
+      socket.off("match:found", onMatched);
+      socket.off("match:error", onMatchError);
+      socket.off("match:ended", onPartnerLeft);
+
+      socket.off("chat:message", onReceiveMessage);
+      socket.off("chat:error", onChatError);
+      socket.off("chat:delivered", onChatDelivered);
+
+      socket.disconnect();
+    };
+  }, []);
+
+  const findStranger = () => {
+    if (!socket.connected) {
+      setError("You are not connected to the server.");
+      return;
+    }
+
+    if (processingRef.current) return;
+
+    processingRef.current = true;
+    setIsProcessing(true);
 
     setError("");
+    setMessages([]);
     setStatus("searching");
 
     socket.emit("match:start");
   };
 
-  const onDisconnect = (reason) => {
-    if (!activeRef.current) return;
-
-    console.log("SOCKET DISCONNECTED:", reason);
-
-    setStatus("disconnected");
-    setError("Connection lost. Please reconnect.");
-  };
-
-  const onConnectError = (err) => {
-    console.error("SOCKET ERROR:", err.message);
-
-    if (!activeRef.current) return;
-
-    setStatus("error");
-    setError(err.message || "Unable to connect to chat server.");
-  };
-
-  const onWaiting = () => {
-    if (!activeRef.current) return;
-
-    setStatus("searching");
-    setError("");
-    processingRef.current = false;
-  };
-
-  const onMatched = (data) => {
-    if (!activeRef.current) return;
-
-    console.log("MATCHED:", data);
-
-    setStatus("matched");
-    setError("");
-    processingRef.current = false;
-
-    addSystemMessage("You are now connected with a stranger.");
-  };
-
-  const onMatchError = (data) => {
-    if (!activeRef.current) return;
-
-    console.error("MATCH ERROR:", data);
-
-    setStatus("error");
-    setError(data?.message || "Matching failed. Please try again.");
-
-    processingRef.current = false;
-  };
-
-  const onReceiveMessage = (data) => {
-    if (!activeRef.current || !data) return;
-
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `${Date.now()}-${Math.random()}`,
-        type: "stranger",
-        message: data.message,
-        timestamp: data.createdAt || new Date().toISOString()
-      }
-    ]);
-  };
-
-  const onPartnerLeft = (data) => {
-    if (!activeRef.current) return;
-
-    setStatus("partner-left");
-    processingRef.current = false;
-
-    addSystemMessage(
-      data?.reason === "stranger_disconnected"
-        ? "The stranger disconnected."
-        : "The stranger has left the chat."
-    );
-  };
-
-  const onChatError = (data) => {
-    if (!activeRef.current) return;
-
-    setError(data?.message || "Message could not be sent.");
-  };
-
-  socket.on("connect", onConnect);
-  socket.on("disconnect", onDisconnect);
-  socket.on("connect_error", onConnectError);
-
-  socket.on("match:waiting", onWaiting);
-  socket.on("match:found", onMatched);
-  socket.on("match:error", onMatchError);
-  socket.on("match:ended", onPartnerLeft);
-
-  socket.on("chat:message", onReceiveMessage);
-  socket.on("chat:error", onChatError);
-
-  const initializeChat = async () => {
-    try {
-      setStatus("connecting");
-      setError("");
-
-      await connectAsGuest();
-    } catch (err) {
-      console.error("Guest session error:", err);
-
-      if (!activeRef.current) return;
-
-      setStatus("error");
-      setError(
-        err.response?.data?.message ||
-        err.message ||
-        "Could not create guest session."
-      );
+  const nextStranger = () => {
+    if (!socket.connected) {
+      setError("Connection lost. Please reconnect.");
+      return;
     }
+
+    if (processingRef.current) return;
+
+    processingRef.current = true;
+    setIsProcessing(true);
+
+    setError("");
+    setMessages([]);
+    setStatus("searching");
+
+    socket.emit("match:next");
   };
 
-  initializeChat();
-
-  return () => {
-    activeRef.current = false;
-
-    socket.off("connect", onConnect);
-    socket.off("disconnect", onDisconnect);
-    socket.off("connect_error", onConnectError);
-
-    socket.off("match:waiting", onWaiting);
-    socket.off("match:found", onMatched);
-    socket.off("match:error", onMatchError);
-    socket.off("match:ended", onPartnerLeft);
-
-    socket.off("chat:message", onReceiveMessage);
-    socket.off("chat:error", onChatError);
-
+  const leaveChat = () => {
     socket.disconnect();
+    navigate("/");
   };
-}, []);
-
-const findStranger = () => {
-  if (!socket.connected) {
-    setError("You are not connected to the server.");
-    return;
-  }
-
-  if (processingRef.current) return;
-
-  processingRef.current = true;
-
-  setError("");
-  setMessages([]);
-  setStatus("searching");
-
-  socket.emit("match:start");
-};
-
-const nextStranger = () => {
-  if (!socket.connected) {
-    setError("Connection lost. Please reconnect.");
-    return;
-  }
-
-  if (processingRef.current) return;
-
-  processingRef.current = true;
-
-  setError("");
-  setMessages([]);
-  setStatus("searching");
-
-  socket.emit("match:next");
-};
-
-const leaveChat = () => {
-  socket.disconnect();
-  navigate("/");
-};
 
   const sendMessage = (e) => {
     e.preventDefault();
@@ -258,18 +315,24 @@ const leaveChat = () => {
       return;
     }
 
+    const clientMessageId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
     const ownMessage = {
-      id: `${Date.now()}-${Math.random()}`,
+      id: clientMessageId,
       type: "you",
       message: text,
-      timestamp: new Date().toISOString()
+      timestamp: new Date().toISOString(),
+      deliveryStatus: "sending",
     };
 
     setMessages((prev) => [...prev, ownMessage]);
 
+    setIsSending(true);
+
     socket.emit("chat:send", {
-  message: text
-});
+      message: text,
+      clientMessageId,
+    });
 
     setMessage("");
     setError("");
@@ -278,7 +341,7 @@ const leaveChat = () => {
   const formatTime = (timestamp) => {
     return new Date(timestamp).toLocaleTimeString([], {
       hour: "2-digit",
-      minute: "2-digit"
+      minute: "2-digit",
     });
   };
 
@@ -335,7 +398,6 @@ const leaveChat = () => {
 
       <main className="chat-main">
         <section className="chat-container">
-
           <div className="chat-status-bar">
             <div className="chat-status-left">
               <div className={`status-indicator ${status}`}>
@@ -366,14 +428,9 @@ const leaveChat = () => {
             )}
           </div>
 
-          {error && (
-            <div className="chat-error">
-              {error}
-            </div>
-          )}
+          {error && <div className="chat-error">{error}</div>}
 
           <div className="chat-messages">
-
             {messages.length === 0 && (
               <div className="chat-empty">
                 <div className="chat-empty-icon">
@@ -384,16 +441,16 @@ const leaveChat = () => {
                   {status === "matched"
                     ? "Start a conversation"
                     : status === "partner-left"
-                    ? "Your stranger has left"
-                    : "Looking for someone..."}
+                      ? "Your stranger has left"
+                      : "Looking for someone..."}
                 </h3>
 
                 <p>
                   {status === "matched"
                     ? "Say hello and start chatting anonymously."
                     : status === "partner-left"
-                    ? "You can find another stranger and continue chatting."
-                    : "Please wait while we connect you with a random stranger."}
+                      ? "You can find another stranger and continue chatting."
+                      : "Please wait while we connect you with a random stranger."}
                 </p>
               </div>
             )}
@@ -412,7 +469,21 @@ const leaveChat = () => {
                 ) : (
                   <div className="message-bubble">
                     <p>{item.message}</p>
-                    <span>{formatTime(item.timestamp)}</span>
+                    <span>
+                      {formatTime(item.timestamp)}
+
+                      {item.type === "you" &&
+                        item.deliveryStatus === "sending" &&
+                        " · Sending..."}
+
+                      {item.type === "you" &&
+                        item.deliveryStatus === "sent" &&
+                        " · Sent"}
+
+                      {item.type === "you" &&
+                        item.deliveryStatus === "failed" &&
+                        " · Not sent"}
+                    </span>
                   </div>
                 )}
               </div>
@@ -424,10 +495,7 @@ const leaveChat = () => {
           <div className="chat-actions">
             {status === "matched" ? (
               <>
-                <form
-                  className="chat-input-form"
-                  onSubmit={sendMessage}
-                >
+                <form className="chat-input-form" onSubmit={sendMessage}>
                   <input
                     type="text"
                     placeholder="Type your message..."
@@ -440,7 +508,7 @@ const leaveChat = () => {
 
                   <button
                     type="submit"
-                    disabled={!message.trim() || !isConnected}
+                    disabled={!message.trim() || !isConnected || isSending}
                     aria-label="Send message"
                   >
                     <Send size={19} />
@@ -450,7 +518,7 @@ const leaveChat = () => {
                 <button
                   className="chat-next-btn"
                   onClick={nextStranger}
-                  disabled={processingRef.current}
+                  disabled={isProcessing}
                 >
                   <SkipForward size={18} />
                   Next Stranger
@@ -460,24 +528,33 @@ const leaveChat = () => {
               <button
                 className="chat-find-btn"
                 onClick={async () => {
-  try {
-    setError("");
-    setStatus("connecting");
+                  try {
+                    setError("");
 
-    await connectAsGuest();
-  } catch (err) {
-    setStatus("error");
-    setError(
-      err.response?.data?.message ||
-      err.message ||
-      "Could not reconnect."
-    );
-  }
-}}
-                disabled={
-                  status === "connecting" ||
-                  status === "searching"
-                }
+                    // Socket is already connected.
+                    // Send a new matching request directly.
+                    if (socket.connected) {
+                      findStranger();
+                      return;
+                    }
+
+                    // Socket is disconnected. Create a fresh guest session.
+                    setStatus("connecting");
+
+                    await connectAsGuest();
+                  } catch (err) {
+                    console.error("Reconnect error:", err);
+
+                    setStatus("error");
+
+                    setError(
+                      err.response?.data?.message ||
+                        err.message ||
+                        "Could not reconnect.",
+                    );
+                  }
+                }}
+                disabled={status === "connecting" || status === "searching"}
               >
                 {status === "connecting" ? (
                   <>
@@ -508,15 +585,11 @@ const leaveChat = () => {
             <ShieldCheck size={14} />
             Stay respectful. Never share sensitive personal information.
           </div>
-
         </section>
       </main>
     </div>
   );
 };
-
-
-
 
 const connectAsGuest = async () => {
   const response = await createGuestSession();

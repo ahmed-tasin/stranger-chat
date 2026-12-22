@@ -30,9 +30,7 @@ async function authenticateSocket(socket, next) {
         return next(new Error("Invalid authentication token"));
       }
 
-      const revoked = await redis.exists(
-        `revoked:${decoded.jti}`
-      );
+      const revoked = await redis.exists(`revoked:${decoded.jti}`);
 
       if (revoked) {
         return next(new Error("Session revoked"));
@@ -78,39 +76,44 @@ async function authenticateSocket(socket, next) {
 
 // Start a new match
 async function findStranger(io, socket) {
-  const result = await startMatching(socket.id);
+  // Retry a few times if Redis returns stale socket IDs.
+  for (let attempt = 0; attempt < 3; attempt++) {
+const result = await startMatching(
+  socket.id,
+  socket.identity.id
+);
+    if (!result.matched) {
+      socket.emit("match:waiting", {
+        message: "Finding a stranger..."
+      });
+      return;
+    }
 
-  if (!result.matched) {
-    socket.emit("match:waiting", {
-      message: "Finding a stranger..."
+    const peerSocket = io.sockets.sockets.get(result.peerId);
+
+    if (!peerSocket || !peerSocket.connected) {
+      await leaveMatch(socket.id);
+      continue;
+    }
+
+    await socket.join(result.roomId);
+    await peerSocket.join(result.roomId);
+
+    socket.emit("match:found", {
+      roomId: result.roomId
     });
+
+    peerSocket.emit("match:found", {
+      roomId: result.roomId
+    });
+
+    console.log("Matched:", socket.id, result.peerId);
     return;
   }
 
-  const peerSocket = io.sockets.sockets.get(result.peerId);
-
-  if (!peerSocket) {
-    await leaveMatch(socket.id);
-
-    socket.emit("match:error", {
-      message: "Stranger disconnected. Please try again."
-    });
-
-    return;
-  }
-
-  await socket.join(result.roomId);
-  await peerSocket.join(result.roomId);
-
-  socket.emit("match:found", {
-    roomId: result.roomId
+  socket.emit("match:error", {
+    message: "Unable to find a stranger. Please try again."
   });
-
-  peerSocket.emit("match:found", {
-    roomId: result.roomId
-  });
-
-  console.log("Matched:", socket.id, result.peerId);
 }
 
 // End current match
@@ -149,18 +152,24 @@ function setupSocket(io) {
       socket.id
     );
 
-    const heartbeat = setInterval(() => {
-  refreshAlive(socket.id).catch((error) => {
-    console.error("Heartbeat error:", error.message);
-  });
-}, 25000);
-
     socket.data.matchingBusy = false;
     socket.data.lastMessageAt = 0;
 
+    // Keep Redis alive key refreshed while connected.
+    const heartbeat = setInterval(() => {
+      refreshAlive(socket.id).catch((error) => {
+        console.error("Heartbeat error:", error.message);
+      });
+    }, 25000);
+
     // Start Matching
     socket.on("match:start", async () => {
-      if (socket.data.matchingBusy) return;
+      if (socket.data.matchingBusy) {
+        socket.emit("match:waiting", {
+          message: "Your matching request is being processed."
+        });
+        return;
+      }
 
       socket.data.matchingBusy = true;
 
@@ -189,77 +198,100 @@ function setupSocket(io) {
     });
 
     // Send Message
-    socket.on("chat:send", async (data) => {
-      try {
-        const now = Date.now();
+    
+socket.on("chat:send", async (data) => {
+  const clientMessageId =
+    typeof data?.clientMessageId === "string" &&
+    data.clientMessageId.length <= 100
+      ? data.clientMessageId
+      : null;
 
-        // Basic message rate limit
-        if (now - socket.data.lastMessageAt < 150) {
-          return socket.emit("chat:error", {
-            message: "Please slow down."
-          });
-        }
-
-        const match = await getMatch(socket.id);
-
-        if (!match) {
-          return socket.emit("chat:error", {
-            message: "You are not connected to anyone."
-          });
-        }
-
-        if (
-          !data ||
-          typeof data.message !== "string" ||
-          !data.message.trim() ||
-          data.message.length > 2000
-        ) {
-          return socket.emit("chat:error", {
-            message: "Invalid message."
-          });
-        }
-
-        const peerSocket = io.sockets.sockets.get(match.peerId);
-
-        if (!peerSocket || !peerSocket.connected) {
-          await endCurrentMatch(
-            io,
-            socket,
-            "stranger_disconnected"
-          );
-
-          return socket.emit("chat:error", {
-            message: "Stranger disconnected."
-          });
-        }
-
-        socket.data.lastMessageAt = now;
-
-        const message = {
-          id: crypto.randomUUID(),
-          senderId: socket.identity.id,
-          message: data.message.trim(),
-          createdAt: new Date().toISOString()
-        };
-
-        peerSocket.emit("chat:message", message);
-
-        socket.emit("chat:delivered", {
-          messageId: message.id
-        });
-
-      } catch (error) {
-        console.error("Chat error:", error.message);
-
-        socket.emit("chat:error", {
-          message: "Message could not be sent."
-        });
-      }
+  const sendError = (message) => {
+    socket.emit("chat:error", {
+      message,
+      clientMessageId
     });
+  };
+
+  try {
+    const now = Date.now();
+
+    if (now - socket.data.lastMessageAt < 150) {
+      sendError("Please slow down.");
+      return;
+    }
+
+    if (
+      !data ||
+      typeof data.message !== "string" ||
+      !data.message.trim() ||
+      data.message.length > 2000
+    ) {
+      sendError("Invalid message.");
+      return;
+    }
+
+    const match = await getMatch(socket.id);
+
+    if (!match) {
+      sendError("You are not connected to anyone.");
+
+      socket.emit("match:ended", {
+        reason: "stranger_disconnected"
+      });
+
+      return;
+    }
+
+    const peerSocket = io.sockets.sockets.get(match.peerId);
+
+    if (!peerSocket || !peerSocket.connected) {
+      await endCurrentMatch(
+        io,
+        socket,
+        "stranger_disconnected"
+      );
+
+      socket.emit("match:ended", {
+        reason: "stranger_disconnected"
+      });
+
+      sendError("Stranger disconnected.");
+      return;
+    }
+
+    socket.data.lastMessageAt = now;
+
+    const message = {
+      id: crypto.randomUUID(),
+      senderId: socket.identity.id,
+      message: data.message.trim(),
+      createdAt: new Date().toISOString()
+    };
+
+    peerSocket.emit("chat:message", message);
+
+    socket.emit("chat:delivered", {
+      messageId: message.id,
+      clientMessageId
+    });
+
+  } catch (error) {
+    console.error("Chat error:", error.message);
+
+    sendError("Message could not be sent.");
+  }
+});
+
 
     // Next Stranger
     socket.on("match:next", async () => {
-      if (socket.data.matchingBusy) return;
+      if (socket.data.matchingBusy) {
+        socket.emit("match:waiting", {
+          message: "Your matching request is being processed."
+        });
+        return;
+      }
 
       socket.data.matchingBusy = true;
 
@@ -284,10 +316,11 @@ function setupSocket(io) {
       }
     });
 
-
-    clearInterval(heartbeat);
     // Disconnect
     socket.on("disconnect", async () => {
+      // Stop heartbeat only when the socket disconnects.
+      clearInterval(heartbeat);
+
       try {
         const result = await leaveMatch(socket.id);
 

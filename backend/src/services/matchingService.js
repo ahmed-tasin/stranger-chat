@@ -4,73 +4,120 @@ const redis = require("../config/redis");
 
 const QUEUE_KEY = "match:queue";
 
-// A waiting socket must refresh its alive key periodically.
 const ALIVE_TTL = 60;
-
-// Active match metadata expires automatically after 24 hours.
 const MATCH_TTL = 60 * 60 * 24;
 
-// Atomic matching operation
+// Atomic matching with identity protection
 const MATCH_SCRIPT = `
   local queue = KEYS[1]
+
   local socketId = ARGV[1]
   local roomId = ARGV[2]
-  local aliveTTL = tonumber(ARGV[3])
-  local matchTTL = tonumber(ARGV[4])
+  local identityId = ARGV[3]
 
-  -- Remove duplicate queue entries for this socket
+  local aliveTTL = tonumber(ARGV[4])
+  local matchTTL = tonumber(ARGV[5])
+
+  local ownAliveKey = "match:alive:" .. socketId
+  local ownIdentityKey = "match:identity:" .. socketId
+
+  local ownRoomKey = "match:room:" .. socketId
+  local ownPeerKey = "match:peer:" .. socketId
+
+  -- Remove duplicate entries
   redis.call("LREM", queue, 0, socketId)
 
-  -- Mark this socket as alive
-  redis.call("SET", "match:alive:" .. socketId, "1", "EX", aliveTTL)
+  -- Mark current socket alive
+  redis.call("SET", ownAliveKey, "1", "EX", aliveTTL)
 
-  while redis.call("LLEN", queue) > 0 do
+  -- Store authenticated identity for self-match prevention
+  redis.call(
+    "SET",
+    ownIdentityKey,
+    identityId,
+    "EX",
+    matchTTL
+  )
+
+  -- Process only the entries currently in the queue.
+  -- This prevents infinite loops when same-identity sockets exist.
+  local queueLength = redis.call("LLEN", queue)
+
+  for i = 1, queueLength do
     local candidate = redis.call("LPOP", queue)
 
-    if candidate ~= socketId then
-      local alive = redis.call("EXISTS", "match:alive:" .. candidate)
-      local room = redis.call("GET", "match:room:" .. candidate)
-      local peer = redis.call("GET", "match:peer:" .. candidate)
+    if candidate and candidate ~= socketId then
+      local candidateAlive = redis.call(
+        "EXISTS",
+        "match:alive:" .. candidate
+      )
 
-      if alive == 1 and not room and not peer then
-        redis.call(
-          "SET",
-          "match:room:" .. candidate,
-          roomId,
-          "EX",
-          matchTTL
-        )
+      local candidateIdentity = redis.call(
+        "GET",
+        "match:identity:" .. candidate
+      )
 
-        redis.call(
-          "SET",
-          "match:room:" .. socketId,
-          roomId,
-          "EX",
-          matchTTL
-        )
+      local candidateRoom = redis.call(
+        "GET",
+        "match:room:" .. candidate
+      )
 
-        redis.call(
-          "SET",
-          "match:peer:" .. candidate,
-          socketId,
-          "EX",
-          matchTTL
-        )
+      local candidatePeer = redis.call(
+        "GET",
+        "match:peer:" .. candidate
+      )
 
-        redis.call(
-          "SET",
-          "match:peer:" .. socketId,
-          candidate,
-          "EX",
-          matchTTL
-        )
+      -- Candidate must be alive, available and have a known identity.
+      if candidateAlive == 1
+        and not candidateRoom
+        and not candidatePeer
+        and candidateIdentity
+      then
 
-        return candidate
+        -- Never match two sockets belonging to the same identity.
+        if candidateIdentity == identityId then
+          redis.call("RPUSH", queue, candidate)
+
+        else
+          redis.call(
+            "SET",
+            "match:room:" .. candidate,
+            roomId,
+            "EX",
+            matchTTL
+          )
+
+          redis.call(
+            "SET",
+            ownRoomKey,
+            roomId,
+            "EX",
+            matchTTL
+          )
+
+          redis.call(
+            "SET",
+            "match:peer:" .. candidate,
+            socketId,
+            "EX",
+            matchTTL
+          )
+
+          redis.call(
+            "SET",
+            ownPeerKey,
+            candidate,
+            "EX",
+            matchTTL
+          )
+
+          return candidate
+        end
       end
     end
   end
 
-  -- No stranger found. Add this socket to the waiting queue.
+  -- No suitable stranger found
   redis.call("RPUSH", queue, socketId)
 
   return false
@@ -83,32 +130,38 @@ const LEAVE_SCRIPT = `
   local roomKey = "match:room:" .. socketId
   local peerKey = "match:peer:" .. socketId
   local aliveKey = "match:alive:" .. socketId
+  local identityKey = "match:identity:" .. socketId
 
   local roomId = redis.call("GET", roomKey)
   local peerId = redis.call("GET", peerKey)
 
-  -- Remove this socket from queue and its own state
+  -- Remove socket from queue
   redis.call("LREM", KEYS[1], 0, socketId)
 
+  -- Delete own matching state
   redis.call(
     "DEL",
     roomKey,
     peerKey,
-    aliveKey
+    aliveKey,
+    identityKey
   )
 
-  -- Remove the peer's state only if it still points to this socket
   if peerId then
-    local peerKeyOfPeer = "match:peer:" .. peerId
     local peerRoomKey = "match:room:" .. peerId
+    local peerPeerKey = "match:peer:" .. peerId
 
-    local peerOfPeer = redis.call("GET", peerKeyOfPeer)
+    local peerOfPeer = redis.call("GET", peerPeerKey)
+    local peerRoom = redis.call("GET", peerRoomKey)
 
-    if peerOfPeer == socketId then
+    -- Clear peer state only if it still belongs to this match
+    if peerOfPeer == socketId
+      and (not roomId or peerRoom == roomId)
+    then
       redis.call(
         "DEL",
-        peerKeyOfPeer,
-        peerRoomKey
+        peerRoomKey,
+        peerPeerKey
       )
     end
   end
@@ -119,31 +172,125 @@ const LEAVE_SCRIPT = `
   }
 `;
 
-// Get match atomically and verify both sides
+// Refresh alive and active match TTLs
+const REFRESH_ALIVE_SCRIPT = `
+  local aliveKey = KEYS[1]
+  local identityKey = KEYS[2]
+  local roomKey = KEYS[3]
+  local peerKey = KEYS[4]
+
+  local socketId = ARGV[1]
+  local aliveTTL = tonumber(ARGV[2])
+  local matchTTL = tonumber(ARGV[3])
+
+  -- Recreate alive key if it expired
+  redis.call(
+    "SET",
+    aliveKey,
+    "1",
+    "EX",
+    aliveTTL
+  )
+
+  -- Keep identity metadata alive
+  if redis.call("EXISTS", identityKey) == 1 then
+    redis.call("EXPIRE", identityKey, matchTTL)
+  end
+
+  local roomId = redis.call("GET", roomKey)
+  local peerId = redis.call("GET", peerKey)
+
+  if roomId and peerId then
+    redis.call("EXPIRE", roomKey, matchTTL)
+    redis.call("EXPIRE", peerKey, matchTTL)
+
+    local peerRoomKey = "match:room:" .. peerId
+    local peerPeerKey = "match:peer:" .. peerId
+
+    local peerRoom = redis.call("GET", peerRoomKey)
+    local peerPeer = redis.call("GET", peerPeerKey)
+
+    -- Extend the other side of the same active match
+    if peerRoom == roomId and peerPeer == socketId then
+      redis.call("EXPIRE", peerRoomKey, matchTTL)
+      redis.call("EXPIRE", peerPeerKey, matchTTL)
+    end
+  end
+
+  return 1
+`;
+
+// Get active match and verify both sides
 const GET_MATCH_SCRIPT = `
   local socketId = ARGV[1]
 
-  local roomId = redis.call("GET", "match:room:" .. socketId)
-  local peerId = redis.call("GET", "match:peer:" .. socketId)
+  local roomKey = "match:room:" .. socketId
+  local peerKey = "match:peer:" .. socketId
+  local aliveKey = "match:alive:" .. socketId
 
-  if not roomId or not peerId then
+  local roomId = redis.call("GET", roomKey)
+  local peerId = redis.call("GET", peerKey)
+
+  local alive = redis.call("EXISTS", aliveKey)
+
+  if not roomId or not peerId or alive ~= 1 then
+    redis.call("DEL", roomKey, peerKey)
     return false
   end
 
-  local peerRoom = redis.call("GET", "match:room:" .. peerId)
-  local peerPeer = redis.call("GET", "match:peer:" .. peerId)
+  local peerRoomKey = "match:room:" .. peerId
+  local peerPeerKey = "match:peer:" .. peerId
+  local peerAliveKey = "match:alive:" .. peerId
 
-  if peerRoom ~= roomId or peerPeer ~= socketId then
+  local peerRoom = redis.call("GET", peerRoomKey)
+  local peerPeer = redis.call("GET", peerPeerKey)
+
+  local peerAlive = redis.call("EXISTS", peerAliveKey)
+
+  if peerRoom ~= roomId
+    or peerPeer ~= socketId
+    or peerAlive ~= 1
+  then
+
+    -- Clear only stale reciprocal state
+    if peerRoom == roomId and peerPeer == socketId then
+      redis.call(
+        "DEL",
+        peerRoomKey,
+        peerPeerKey
+      )
+    end
+
+    redis.call("DEL", roomKey, peerKey)
+
     return false
   end
 
-  return { roomId, peerId }
+  return {
+    roomId,
+    peerId
+  }
 `;
 
 // Start matching
-const startMatching = async (socketId) => {
+const startMatching = async (socketId, identityId) => {
   if (!socketId) {
     throw new Error("Socket ID is required");
+  }
+
+  if (!identityId) {
+    throw new Error("Identity ID is required");
+  }
+
+  // Avoid replacing an existing valid match
+  const existing = await getMatch(socketId);
+
+  if (existing) {
+    return {
+      matched: true,
+      roomId: existing.roomId,
+      peerId: existing.peerId
+    };
   }
 
   const roomId = crypto.randomUUID();
@@ -154,6 +301,7 @@ const startMatching = async (socketId) => {
     QUEUE_KEY,
     socketId,
     roomId,
+    identityId,
     ALIVE_TTL,
     MATCH_TTL
   );
@@ -173,23 +321,30 @@ const startMatching = async (socketId) => {
   };
 };
 
-// Refresh alive key
+// Refresh alive key and active match metadata
 const refreshAlive = async (socketId) => {
   if (!socketId) return false;
 
-  const result = await redis.expire(
+  const result = await redis.eval(
+    REFRESH_ALIVE_SCRIPT,
+    4,
     `match:alive:${socketId}`,
-    ALIVE_TTL
+    `match:identity:${socketId}`,
+    `match:room:${socketId}`,
+    `match:peer:${socketId}`,
+    socketId,
+    ALIVE_TTL,
+    MATCH_TTL
   );
 
   return result === 1;
 };
 
-// Remove from waiting queue
+// Remove socket from waiting queue
 const removeFromQueue = async (socketId) => {
-  if (!socketId) return;
+  if (!socketId) return 0;
 
-  await redis.lrem(
+  return redis.lrem(
     QUEUE_KEY,
     0,
     socketId
