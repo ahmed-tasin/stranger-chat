@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight } from "lucide-react";
 import { io } from "socket.io-client";
+import api from "../services/api";
 import "./Home.css";
 
 const BASE_URL = (import.meta.env.VITE_API_URL || "http://localhost:5000").replace(
@@ -13,17 +14,39 @@ export default function Home() {
   const [online, setOnline] = useState(null);
 
   useEffect(() => {
+    let active = true;
+    let receivedSocketUpdate = false;
+
     const presenceSocket = io(`${BASE_URL}/presence`, {
+      withCredentials: true,
+      forceNew: true,
       transports: ["websocket", "polling"],
     });
 
     presenceSocket.on("online-count", (count) => {
-      if (typeof count === "number") {
+      if (active && typeof count === "number") {
+        receivedSocketUpdate = true;
         setOnline(count);
       }
     });
 
+    presenceSocket.on("connect_error", (error) => {
+      console.error("Presence socket error:", error.message);
+    });
+
+    api
+      .get("/api/online")
+      .then(({ data }) => {
+        if (active && !receivedSocketUpdate && typeof data?.count === "number") {
+          setOnline(data.count);
+        }
+      })
+      .catch((error) => {
+        console.error("Online count fetch error:", error.message);
+      });
+
     return () => {
+      active = false;
       presenceSocket.disconnect();
     };
   }, []);

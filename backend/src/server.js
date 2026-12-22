@@ -88,6 +88,14 @@ app.get("/", (req, res) => {
   });
 });
 
+// Live Online Count
+app.get("/api/online", (req, res) => {
+  res.json({
+    success: true,
+    count: getOnlineCount()
+  });
+});
+
 // Health Check
 app.get("/api/health", async (req, res) => {
   try {
