@@ -182,3 +182,8 @@
   .typing-bubble i { animation: none; }
   .message-bubble { transition: none; }
 }
+
+/* ---------- reactions ---------- */
+.message-reactions { width: max-content; margin-top: 4px; padding: 1px 8px; border-radius: 12px; background: rgba(0,0,0,.35); font-size: 14px; }
+.reaction-bar { display: flex; flex: none; justify-content: space-between; padding: 4px 8px; border-radius: 26px; }
+.chat-page .reaction-bar button { width: 40px; height: 40px; padding: 0; background: none; display: grid; place-items: center; font-size: 22px; }

@@ -12,6 +12,8 @@ const {
   getMatch
 } = require("../services/matchingService");
 
+const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
+
 // Socket Authentication
 async function authenticateSocket(socket, next) {
   try {
@@ -305,6 +307,13 @@ socket.on("chat:send", async (data) => {
       const { messageId } = data || {};
       if (typeof messageId !== "string" || messageId.length > 100) return;
       relayToPeer("chat:seen", { messageId });
+    });
+
+    socket.on("chat:react", (data) => {
+      const { messageId, emoji } = data || {};
+      if (typeof messageId !== "string" || messageId.length > 100) return;
+      if (emoji !== null && !REACTIONS.includes(emoji)) return;
+      relayToPeer("chat:react", { messageId, emoji });
     });
 
     // Next Stranger

@@ -17,14 +17,21 @@ import { createGuestSession } from "../services/api";
 import { socket, setSocketAuth } from "../socket";
 
 const SWIPE_TRIGGER = 56;
+const LONG_PRESS_MS = 450;
+const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 
-const MessageBubble = ({ item, quoted, onReply, children }) => {
+const MessageBubble = ({ item, quoted, onReply, onReact, children }) => {
   const [offset, setOffset] = useState(0);
   const start = useRef(null);
   const distance = useRef(0);
   const canReply = Boolean(item.serverId);
 
+  const pressTimer = useRef(null);
+
+  useEffect(() => () => clearTimeout(pressTimer.current), []);
+
   const reset = () => {
+    clearTimeout(pressTimer.current);
     start.current = null;
     distance.current = 0;
     setOffset(0);
@@ -35,16 +42,18 @@ const MessageBubble = ({ item, quoted, onReply, children }) => {
       className={`message-bubble ${item.type}${offset ? " swiping" : ""}`}
       style={{ transform: `translateX(${offset}px)` }}
       tabIndex={canReply ? 0 : -1}
-      title={canReply ? "Swipe right or double-click to reply" : undefined}
+      title={canReply ? "Swipe or double-click to reply, hold or right-click to react" : undefined}
       onPointerDown={(e) => {
         if (!canReply || e.pointerType === "mouse") return;
         start.current = { x: e.clientX, y: e.clientY };
         e.currentTarget.setPointerCapture(e.pointerId);
+        pressTimer.current = setTimeout(() => onReact(item), LONG_PRESS_MS);
       }}
       onPointerMove={(e) => {
         if (!start.current) return;
         const dx = e.clientX - start.current.x;
         const dy = e.clientY - start.current.y;
+        if (Math.hypot(dx, dy) > 8) clearTimeout(pressTimer.current);
         distance.current =
           Math.abs(dx) > Math.abs(dy) ? Math.max(0, Math.min(dx, 80)) : 0;
         setOffset(distance.current);
@@ -54,6 +63,11 @@ const MessageBubble = ({ item, quoted, onReply, children }) => {
         reset();
       }}
       onPointerCancel={reset}
+      onContextMenu={(e) => {
+        if (!canReply) return;
+        e.preventDefault();
+        onReact(item);
+      }}
       onDoubleClick={() => canReply && onReply(item)}
       onKeyDown={(e) => canReply && e.key === "Enter" && onReply(item)}
     >
@@ -65,6 +79,12 @@ const MessageBubble = ({ item, quoted, onReply, children }) => {
       )}
       <p>{item.message}</p>
       {children}
+      {(item.myReaction || item.theirReaction) && (
+        <div className="message-reactions">
+          {item.myReaction}
+          {item.theirReaction}
+        </div>
+      )}
     </div>
   );
 };
@@ -82,6 +102,7 @@ const Chat = () => {
 
   const [strangerTyping, setStrangerTyping] = useState(false);
   const [replyTo, setReplyTo] = useState(null);
+  const [reactTo, setReactTo] = useState(null);
 
   const inputRef = useRef(null);
   const typingSentAt = useRef(0);
@@ -122,6 +143,7 @@ const Chat = () => {
     if (status === "matched") return;
     setStrangerTyping(false);
     setReplyTo(null);
+    setReactTo(null);
     typingSentAt.current = 0;
     clearTimeout(typingStopTimer.current);
     clearTimeout(typingHideTimer.current);
@@ -326,6 +348,17 @@ const Chat = () => {
       });
     };
 
+    const onReact = (data) => {
+      setMessages((prev) =>
+        prev.map((item) =>
+          item.serverId && item.serverId === data?.messageId
+            ? { ...item, theirReaction: data.emoji }
+            : item,
+        ),
+      );
+    };
+
+    socket.on("chat:react", onReact);
     socket.on("chat:typing", onTyping);
     socket.on("chat:seen", onSeen);
     socket.on("connect", onConnect);
@@ -366,6 +399,7 @@ const Chat = () => {
 
       clearTimeout(typingStopTimer.current);
       clearTimeout(typingHideTimer.current);
+      socket.off("chat:react", onReact);
       socket.off("chat:typing", onTyping);
       socket.off("chat:seen", onSeen);
       socket.off("connect", onConnect);
@@ -450,6 +484,21 @@ const Chat = () => {
   const startReply = (item) => {
     setReplyTo(item);
     inputRef.current?.focus();
+  };
+
+  // Choosing your current reaction again removes it.
+  const react = (emoji) => {
+    const target = messages.find((item) => item.id === reactTo);
+    setReactTo(null);
+    if (!target?.serverId || !isConnected || !socket.connected) return;
+
+    const next = target.myReaction === emoji ? null : emoji;
+    setMessages((prev) =>
+      prev.map((item) =>
+        item.id === target.id ? { ...item, myReaction: next } : item,
+      ),
+    );
+    socket.emit("chat:react", { messageId: target.serverId, emoji: next });
   };
 
   const sendMessage = (e) => {
@@ -641,6 +690,7 @@ const Chat = () => {
               item={item}
               quoted={messages.find((m) => m.serverId === item.replyToId)}
               onReply={startReply}
+              onReact={(target) => isConnected && setReactTo(target.id)}
             >
               <span>
                 {formatTime(item.timestamp)}
@@ -667,6 +717,33 @@ const Chat = () => {
         <ShieldCheck size={14} />
         Stay respectful. Never share sensitive personal information.
       </div>
+
+      {reactTo && (
+        <div
+          className="reaction-bar glass"
+          role="group"
+          aria-label="React to message"
+        >
+          {REACTIONS.map((emoji) => (
+            <button
+              key={emoji}
+              type="button"
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={() => react(emoji)}
+              aria-label={`React ${emoji}`}
+            >
+              {emoji}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => setReactTo(null)}
+            aria-label="Close reactions"
+          >
+            <X size={18} />
+          </button>
+        </div>
+      )}
 
       {replyTo && (
         <div className="reply-preview glass">
