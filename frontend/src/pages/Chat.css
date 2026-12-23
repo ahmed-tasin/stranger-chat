@@ -155,3 +155,30 @@
   box-shadow: 0 10px 28px rgba(0, 0, 0, .45);
   color: #ffc2c7;
 }
+
+/* ---------- reply, typing, seen ---------- */
+.message-bubble { position: relative; touch-action: pan-y; transition: transform .2s; }
+.message-bubble.swiping { transition: none; }
+@media (pointer: coarse) {
+  .message-bubble { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+}
+.swipe-icon { position: absolute; left: -26px; top: 50%; transform: translateY(-50%); color: #8ff0c6; }
+.message-quote { margin-bottom: 6px; padding: 4px 8px; border-left: 3px solid #8ff0c6; border-radius: 8px; background: rgba(0,0,0,.25); color: #b7cbc1; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
+.message-bubble span { display: flex; justify-content: flex-end; align-items: center; gap: 4px; }
+.message-bubble span .seen { color: #5ecbff; }
+
+.typing-bubble { align-self: flex-start; flex: none; display: flex; gap: 4px; padding: 13px 16px; border-radius: 20px 20px 20px 6px; background: rgba(255,255,255,.1); }
+.typing-bubble i { width: 7px; height: 7px; border-radius: 50%; background: #b7cbc1; animation: typing 1s infinite ease-in-out; }
+.typing-bubble i:nth-child(2) { animation-delay: .15s; }
+.typing-bubble i:nth-child(3) { animation-delay: .3s; }
+@keyframes typing { 50% { transform: translateY(-4px); opacity: .5; } }
+
+.reply-preview { display: flex; flex: none; align-items: center; gap: 8px; padding: 8px 10px 8px 16px; border-radius: 18px; font-size: 12px; }
+.reply-preview > div { flex: 1; min-width: 0; }
+.reply-preview strong { color: #8ff0c6; }
+.reply-preview p { margin: 2px 0 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+@media (prefers-reduced-motion: reduce) {
+  .typing-bubble i { animation: none; }
+  .message-bubble { transition: none; }
+}

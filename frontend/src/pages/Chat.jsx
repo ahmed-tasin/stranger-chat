@@ -5,12 +5,69 @@ import {
   UserRound,
   ShieldCheck,
   EllipsisVertical,
+  Check,
+  CheckCheck,
+  Reply,
+  X,
 } from "lucide-react";
 import "./Chat.css";
 import { useNavigate } from "react-router-dom";
 
 import { createGuestSession } from "../services/api";
 import { socket, setSocketAuth } from "../socket";
+
+const SWIPE_TRIGGER = 56;
+
+const MessageBubble = ({ item, quoted, onReply, children }) => {
+  const [offset, setOffset] = useState(0);
+  const start = useRef(null);
+  const distance = useRef(0);
+  const canReply = Boolean(item.serverId);
+
+  const reset = () => {
+    start.current = null;
+    distance.current = 0;
+    setOffset(0);
+  };
+
+  return (
+    <div
+      className={`message-bubble ${item.type}${offset ? " swiping" : ""}`}
+      style={{ transform: `translateX(${offset}px)` }}
+      tabIndex={canReply ? 0 : -1}
+      title={canReply ? "Swipe right or double-click to reply" : undefined}
+      onPointerDown={(e) => {
+        if (!canReply || e.pointerType === "mouse") return;
+        start.current = { x: e.clientX, y: e.clientY };
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }}
+      onPointerMove={(e) => {
+        if (!start.current) return;
+        const dx = e.clientX - start.current.x;
+        const dy = e.clientY - start.current.y;
+        distance.current =
+          Math.abs(dx) > Math.abs(dy) ? Math.max(0, Math.min(dx, 80)) : 0;
+        setOffset(distance.current);
+      }}
+      onPointerUp={() => {
+        if (distance.current >= SWIPE_TRIGGER) onReply(item);
+        reset();
+      }}
+      onPointerCancel={reset}
+      onDoubleClick={() => canReply && onReply(item)}
+      onKeyDown={(e) => canReply && e.key === "Enter" && onReply(item)}
+    >
+      {offset > 0 && <Reply className="swipe-icon" size={18} />}
+      {item.replyToId && (
+        <div className="message-quote">
+          {quoted ? quoted.message : "Original message"}
+        </div>
+      )}
+      <p>{item.message}</p>
+      {children}
+    </div>
+  );
+};
 
 const Chat = () => {
   const navigate = useNavigate();
@@ -23,6 +80,14 @@ const Chat = () => {
   const [isProcessing, setIsProcessing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
 
+  const [strangerTyping, setStrangerTyping] = useState(false);
+  const [replyTo, setReplyTo] = useState(null);
+
+  const inputRef = useRef(null);
+  const typingSentAt = useRef(0);
+  const typingStopTimer = useRef(null);
+  const typingHideTimer = useRef(null);
+  const lastSeenSent = useRef(null);
   const messagesEndRef = useRef(null);
   const activeRef = useRef(false);
   const processingRef = useRef(false);
@@ -33,7 +98,34 @@ const Chat = () => {
 
   useEffect(() => {
     scrollToBottom();
-  }, [messages, scrollToBottom]);
+  }, [messages, strangerTyping, scrollToBottom]);
+
+  // Tell the stranger their latest message was seen, once this tab is visible.
+  useEffect(() => {
+    const markSeen = () => {
+      if (status !== "matched" || document.visibilityState !== "visible") return;
+
+      const last = messages.findLast((item) => item.type === "stranger");
+      if (!last?.serverId || last.serverId === lastSeenSent.current) return;
+
+      lastSeenSent.current = last.serverId;
+      socket.emit("chat:seen", { messageId: last.serverId });
+    };
+
+    markSeen();
+    document.addEventListener("visibilitychange", markSeen);
+    return () => document.removeEventListener("visibilitychange", markSeen);
+  }, [messages, status]);
+
+  // Typing and reply state never carry over to another chat.
+  useEffect(() => {
+    if (status === "matched") return;
+    setStrangerTyping(false);
+    setReplyTo(null);
+    typingSentAt.current = 0;
+    clearTimeout(typingStopTimer.current);
+    clearTimeout(typingHideTimer.current);
+  }, [status]);
 
   useEffect(() => {
     activeRef.current = true;
@@ -144,10 +236,13 @@ const Chat = () => {
     const onReceiveMessage = (data) => {
       if (!activeRef.current || !data) return;
 
+      setStrangerTyping(false);
       setMessages((prev) => [
         ...prev,
         {
           id: `${Date.now()}-${Math.random()}`,
+          serverId: data.id,
+          replyToId: data.replyToId,
           type: "stranger",
           message: data.message,
           timestamp: data.createdAt || new Date().toISOString(),
@@ -194,7 +289,7 @@ const Chat = () => {
       setMessages((prev) =>
         prev.map((item) =>
           item.id === data?.clientMessageId
-            ? { ...item, deliveryStatus: "sent" }
+            ? { ...item, serverId: data.messageId, deliveryStatus: "sent" }
             : item,
         ),
       );
@@ -202,6 +297,37 @@ const Chat = () => {
       setIsSending(false);
     };
 
+    const onTyping = (data) => {
+      clearTimeout(typingHideTimer.current);
+      setStrangerTyping(Boolean(data?.isTyping));
+
+      // Hide the indicator even if the "stopped" event never arrives.
+      if (data?.isTyping) {
+        typingHideTimer.current = setTimeout(
+          () => setStrangerTyping(false),
+          4000,
+        );
+      }
+    };
+
+    // Seeing one message means everything sent before it was seen too.
+    const onSeen = (data) => {
+      setMessages((prev) => {
+        const seenAt = prev.findIndex(
+          (item) => item.type === "you" && item.serverId === data?.messageId,
+        );
+        if (seenAt === -1) return prev;
+
+        return prev.map((item, i) =>
+          i <= seenAt && item.deliveryStatus === "sent"
+            ? { ...item, deliveryStatus: "seen" }
+            : item,
+        );
+      });
+    };
+
+    socket.on("chat:typing", onTyping);
+    socket.on("chat:seen", onSeen);
     socket.on("connect", onConnect);
     socket.on("disconnect", onDisconnect);
     socket.on("connect_error", onConnectError);
@@ -238,6 +364,10 @@ const Chat = () => {
     return () => {
       activeRef.current = false;
 
+      clearTimeout(typingStopTimer.current);
+      clearTimeout(typingHideTimer.current);
+      socket.off("chat:typing", onTyping);
+      socket.off("chat:seen", onSeen);
       socket.off("connect", onConnect);
       socket.off("disconnect", onDisconnect);
       socket.off("connect_error", onConnectError);
@@ -294,6 +424,34 @@ const Chat = () => {
     navigate("/");
   };
 
+  const stopTyping = () => {
+    clearTimeout(typingStopTimer.current);
+    if (!typingSentAt.current) return;
+    typingSentAt.current = 0;
+    socket.emit("chat:typing", { isTyping: false });
+  };
+
+  const handleInput = (e) => {
+    const value = e.target.value;
+    setMessage(value);
+
+    if (!value.trim()) return stopTyping();
+
+    // At most one "typing" event every 2 seconds.
+    if (Date.now() - typingSentAt.current > 2000) {
+      typingSentAt.current = Date.now();
+      socket.emit("chat:typing", { isTyping: true });
+    }
+
+    clearTimeout(typingStopTimer.current);
+    typingStopTimer.current = setTimeout(stopTyping, 2000);
+  };
+
+  const startReply = (item) => {
+    setReplyTo(item);
+    inputRef.current?.focus();
+  };
+
   const sendMessage = (e) => {
     e.preventDefault();
 
@@ -316,6 +474,7 @@ const Chat = () => {
         id: clientMessageId,
         type: "you",
         message: text,
+        replyToId: replyTo?.serverId,
         timestamp: new Date().toISOString(),
         deliveryStatus: "sending",
       },
@@ -323,7 +482,13 @@ const Chat = () => {
 
     setIsSending(true);
 
-    socket.emit("chat:send", { message: text, clientMessageId });
+    stopTyping();
+    socket.emit("chat:send", {
+      message: text,
+      clientMessageId,
+      replyToId: replyTo?.serverId,
+    });
+    setReplyTo(null);
 
     setMessage("");
     setError("");
@@ -389,10 +554,11 @@ const Chat = () => {
       ? "Tap Next to find someone new"
       : "Waiting for a connection";
 
-  const deliveryText = {
-    sending: " · Sending...",
-    sent: " · Sent",
-    failed: " · Not sent",
+  const deliveryMark = {
+    sending: "Sending...",
+    sent: <Check size={13} aria-label="Sent" />,
+    seen: <CheckCheck size={13} className="seen" aria-label="Seen" />,
+    failed: "Not sent",
   };
 
   return (
@@ -470,14 +636,26 @@ const Chat = () => {
               {item.message}
             </div>
           ) : (
-            <div key={item.id} className={`message-bubble ${item.type}`}>
-              <p>{item.message}</p>
+            <MessageBubble
+              key={item.id}
+              item={item}
+              quoted={messages.find((m) => m.serverId === item.replyToId)}
+              onReply={startReply}
+            >
               <span>
                 {formatTime(item.timestamp)}
-                {item.type === "you" && deliveryText[item.deliveryStatus]}
+                {item.type === "you" && deliveryMark[item.deliveryStatus]}
               </span>
-            </div>
+            </MessageBubble>
           ),
+        )}
+
+        {strangerTyping && isConnected && (
+          <div className="typing-bubble" role="status" aria-label="Stranger is typing">
+            <i />
+            <i />
+            <i />
+          </div>
         )}
 
         {isDown && messages.length > 0 && reconnectButton}
@@ -489,6 +667,25 @@ const Chat = () => {
         <ShieldCheck size={14} />
         Stay respectful. Never share sensitive personal information.
       </div>
+
+      {replyTo && (
+        <div className="reply-preview glass">
+          <div>
+            <strong>
+              Replying to {replyTo.type === "you" ? "yourself" : "stranger"}
+            </strong>
+            <p>{replyTo.message}</p>
+          </div>
+          <button
+            type="button"
+            className="chat-icon-btn"
+            onClick={() => setReplyTo(null)}
+            aria-label="Cancel reply"
+          >
+            <X size={18} />
+          </button>
+        </div>
+      )}
 
       <footer className="chat-dock glass">
         <button
@@ -502,17 +699,19 @@ const Chat = () => {
 
         <form className="chat-input-form" onSubmit={sendMessage}>
           <input
+            ref={inputRef}
             type="text"
             aria-label="Message"
             placeholder="Type a message"
             value={message}
-            onChange={(e) => setMessage(e.target.value)}
+            onChange={handleInput}
             maxLength={2000}
             autoComplete="off"
             disabled={!isConnected}
           />
           <button
             type="submit"
+            onPointerDown={(e) => e.preventDefault()} // keep the keyboard open
             disabled={!message.trim() || !isConnected || isSending}
             aria-label="Send message"
           >

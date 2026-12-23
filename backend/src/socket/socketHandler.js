@@ -1,4 +1,3 @@
-
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
 
@@ -262,8 +261,16 @@ socket.on("chat:send", async (data) => {
 
     socket.data.lastMessageAt = now;
 
+    const replyToId =
+      typeof data.replyToId === "string" && data.replyToId.length <= 100
+        ? data.replyToId
+        : null;
+
+    // Only the id is relayed: each client quotes from its own history,
+    // so a sender cannot fake what the other person said.
     const message = {
       id: crypto.randomUUID(),
+      replyToId,
       message: data.message.trim(),
       createdAt: new Date().toISOString()
     };
@@ -282,6 +289,23 @@ socket.on("chat:send", async (data) => {
   }
 });
 
+
+    // Typing and seen are relayed through the Socket.IO room, so they
+    // cost no Redis commands.
+    const relayToPeer = (event, payload) => {
+      const roomId = [...socket.rooms].find((room) => room !== socket.id);
+      if (roomId) socket.to(roomId).emit(event, payload);
+    };
+
+    socket.on("chat:typing", (data) => {
+      relayToPeer("chat:typing", { isTyping: data?.isTyping === true });
+    });
+
+    socket.on("chat:seen", (data) => {
+      const { messageId } = data || {};
+      if (typeof messageId !== "string" || messageId.length > 100) return;
+      relayToPeer("chat:seen", { messageId });
+    });
 
     // Next Stranger
     socket.on("match:next", async () => {
