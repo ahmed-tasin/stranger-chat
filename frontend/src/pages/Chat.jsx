@@ -16,6 +16,12 @@ import { useNavigate } from "react-router-dom";
 import { createGuestSession } from "../services/api";
 import { socket, setSocketAuth } from "../socket";
 
+// True only when the browser reloaded the page while on /chat.
+const navigationEntry = performance.getEntriesByType("navigation")[0];
+let pendingReload =
+  navigationEntry?.type === "reload" &&
+  new URL(navigationEntry.name).pathname === "/chat";
+
 const SWIPE_TRIGGER = 56;
 const LONG_PRESS_MS = 450;
 const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
@@ -92,6 +98,7 @@ const MessageBubble = ({ item, quoted, onReply, onReact, children }) => {
 const Chat = () => {
   const navigate = useNavigate();
 
+  const [reloaded, setReloaded] = useState(() => pendingReload);
   const [status, setStatus] = useState("connecting");
   const [messages, setMessages] = useState([]);
   const [message, setMessage] = useState("");
@@ -150,6 +157,9 @@ const Chat = () => {
   }, [status]);
 
   useEffect(() => {
+    // After a reload, wait for the person to choose Home or New chat.
+    if (reloaded) return;
+
     activeRef.current = true;
 
     const addSystemMessage = (text) => {
@@ -415,7 +425,7 @@ const Chat = () => {
 
       socket.disconnect();
     };
-  }, []);
+  }, [reloaded]);
 
   const findStranger = () => {
     if (!socket.connected) {
@@ -609,6 +619,36 @@ const Chat = () => {
     seen: <CheckCheck size={13} className="seen" aria-label="Seen" />,
     failed: "Not sent",
   };
+
+  if (reloaded) {
+    return (
+      <div className="chat-page">
+        <div className="chat-empty">
+          <p>Your last chat ended when the page reloaded.</p>
+          <button
+            type="button"
+            className="chat-reconnect-btn"
+            onClick={() => {
+              pendingReload = false;
+              setReloaded(false);
+            }}
+          >
+            New chat
+          </button>
+          <button
+            type="button"
+            className="chat-home-btn glass"
+            onClick={() => {
+              pendingReload = false;
+              navigate("/");
+            }}
+          >
+            Home
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="chat-page">
