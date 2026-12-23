@@ -315,3 +315,30 @@
   border: none;
   box-shadow: none;
 }
+
+.lg-online {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-wrap: nowrap !important;
+  gap: 8px;
+  width: 100%;
+  white-space: nowrap;
+  text-align: center;
+}
+
+.lg-online-count,
+.lg-online-label {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: auto !important;
+  margin: 0 !important;
+  white-space: nowrap;
+}
+
+.lg-online-label {
+  font-size: 21px !important;
+  font-weight: 500;
+}
